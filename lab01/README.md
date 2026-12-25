@@ -103,7 +103,7 @@ CREATE TABLE products (
 название категории — один раз в `categories`. Товар ссылается на них по ключу.
 Изменение названия магазина затрагивает одну строку в `sellers`, а не все его товары.
 
-**Результат.** Схема соответствует 1НФ, 2НФ и 3НФ.
+**Результат.** Атрибуты базовых сущностей хранятся отдельно, а ключи задают связи между таблицами. Для позиций заказа цена относится к конкретной покупке и зависит от пары «заказ и товар».
 
 ### 3. Первичные ключи
 
@@ -257,6 +257,67 @@ DROP TABLE IF EXISTS users CASCADE;
 **Результат.** Скрипт выполнен в PostgreSQL 18.6; повторный запуск не требует
 ручной очистки базы.
 
+### 7. Связи категории, товара и заказа
+
+**Требование.** Показать, как отдельные таблицы образуют цепочку от каталога до покупки.
+
+~~~sql
+CREATE TABLE stock (
+    product_id BIGINT PRIMARY KEY,
+
+    quantity INTEGER NOT NULL DEFAULT 0,
+
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+    CONSTRAINT fk_stock_product
+        FOREIGN KEY (product_id)
+        REFERENCES products(id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE,
+
+    CONSTRAINT chk_stock_quantity
+        CHECK (quantity >= 0)
+);
+~~~
+
+**Что происходит.** Связь продавца с товарами задаёт `products.seller_id`, а связь категории с товарами — `products.category_id`. Связь между заказами и товарами проходит через `order_items`: один заказ включает много товаров, а один товар входит в разные заказы. Для склада ключ `product_id` одновременно является ссылкой на каталог и первичным ключом, поэтому у товара бывает максимум одна строка остатка. Ограничение `CHECK` разрешает нулевой и положительный остаток.
+
+**Результат.** Каталог и заказы можно соединить по ключам. Остатки хранятся отдельно, а цена покупки остаётся в `order_items.unit_price`.
+
+### 8. Проверка ограничений на конкретных примерах
+
+**Требование.** Проверить действие значений по умолчанию и правил внешнего ключа на одной операции удаления.
+
+~~~sql
+BEGIN;
+
+INSERT INTO users (email, password_hash, first_name, last_name)
+VALUES ('report-check@example.invalid', 'demo', 'Иван', 'Иванов');
+
+INSERT INTO addresses (user_id, city, street, house)
+SELECT id, 'Москва', 'Учебная', '1'
+FROM users
+WHERE email = 'report-check@example.invalid';
+
+INSERT INTO orders (user_id, address_id)
+SELECT user_id, id FROM addresses
+WHERE city = 'Москва' AND street = 'Учебная' AND house = '1';
+
+DELETE FROM addresses
+WHERE city = 'Москва' AND street = 'Учебная' AND house = '1';
+
+SELECT o.status, o.address_id IS NULL AS address_cleared
+FROM orders AS o
+JOIN users AS u ON u.id = o.user_id
+WHERE u.email = 'report-check@example.invalid';
+
+ROLLBACK;
+~~~
+
+**Что происходит.** Пример рассчитан на свежую схему ЛР1. При вставке заказа `DEFAULT` назначает статус `new`. После удаления адреса внешний ключ `ON DELETE SET NULL` оставляет заказ в таблице и обнуляет ссылку. Отрицательный остаток или оценка выше 5 в отдельной пробной вставке отклоняются ограничением `CHECK`, а ссылка на несуществующего пользователя — внешним ключом.
+
+**Результат.** Запрос возвращает статус `new` и `address_cleared = true`. `ROLLBACK` отменяет изменения тестовой транзакции.
+
 ## Результаты
 
 - Созданы 13 таблиц.
@@ -305,4 +366,4 @@ ORDER BY table_name, constraint_type;
 |---|---|
 | [`lab01.sql`](lab01.sql) | DDL-скрипт: 13 таблиц, ключи и ограничения |
 | [`МобдЛаб1.png`](МобдЛаб1.png) | ER-диаграмма предметной области |
-| [`../README.md`](../README.md) | Оглавление курса |
+| [Корневой README.md](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/main/README.md) | Оглавление курса |
