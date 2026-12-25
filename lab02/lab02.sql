@@ -68,7 +68,7 @@ SELECT
         WHEN g % 4 = 1 THEN 'Книга '
         WHEN g % 4 = 2 THEN 'Куртка '
         ELSE 'Товар '
-    END  g,
+    END || g,
     CASE
         WHEN g % 5 = 0 THEN NULL
         ELSE 'Описание тестового товара №' || g
