@@ -65,6 +65,10 @@ FROM categories AS c
 WHERE c.id = p.category_id AND p.attributes = '{}'::jsonb;
 ~~~
 
+![Таблица проверки результата SQL](screenshots/sql-01.png)
+
+Контроль заполнения JSONB по категориям после выполнения обновления.
+
 **Что происходит.** Столбец `attributes` имеет тип `jsonb` и значение по умолчанию `{}`. `CASE` выбирает структуру документа по названию категории. `jsonb_build_object` создаёт объект, а оператор `||` добавляет цвет. У смартфона габариты образуют вложенный объект. Обновляются только строки с пустым документом.
 
 **Результат.** Заполнено 1200 документов. У 240 товаров есть ключ `author`, у 79 цвет равен `black`.
@@ -81,12 +85,20 @@ FROM products
 WHERE attributes ? 'dimensions'
 ORDER BY id
 LIMIT 8;
+~~~
 
+![Таблица результата SQL](screenshots/jsonb.png)
+
+Отдельный запрос считает заполненные документы и совпадения по ключу и цвету.
+
+~~~sql
 SELECT COUNT(*) FILTER (WHERE attributes <> '{}'::jsonb) AS products_with_attributes,
        COUNT(*) FILTER (WHERE attributes ? 'author') AS products_with_author,
        COUNT(*) FILTER (WHERE attributes @> '{"color": "black"}') AS black_products
 FROM products;
 ~~~
+
+![Таблица результата SQL](screenshots/sql-03.png)
 
 **Что происходит.** `->` возвращает значение в формате JSONB. `->>` возвращает текст, который для памяти приводится к `integer`. `#>>` проходит по вложенному пути и возвращает ширину корпуса. `?` проверяет существование ключа верхнего уровня. `@>` проверяет, содержится ли указанный JSON-фрагмент в документе.
 
@@ -105,6 +117,10 @@ INSERT INTO plan_queries VALUES
     (4, $$SELECT id, title FROM products WHERE category_id = 4 AND attributes @> '{"color": "black"}'$$);
 ~~~
 
+![Таблица проверки результата SQL](screenshots/sql-04.png)
+
+Запросы Q1–Q4, записанные во временную таблицу для сравнения планов.
+
 **Что происходит.** Тексты четырёх запросов хранятся во временной таблице. Сначала удаляются индексы ЛР6, затем `ANALYZE` собирает статистику. Через `psql` и команду `\gexec` одинаковый набор выполняется с `EXPLAIN (ANALYZE, BUFFERS)` до и после создания индексов. JIT отключён в обоих замерах.
 
 **Результат.** В каждом плане проверяются фактические строки, способ доступа, обращения к буферам и `Execution Time`. Число найденных строк сохраняется.
@@ -121,6 +137,10 @@ CREATE INDEX idx_reviews_product ON reviews (product_id);
 CREATE INDEX idx_orders_status_created ON orders (status, created_at);
 ~~~
 
+![Таблица проверки результата SQL](screenshots/sql-05.png)
+
+Каталог PostgreSQL после создания пяти индексов.
+
 **Что происходит.** Составной B-tree ставит первым `category_id`, чтобы искать по равенству категории и диапазону цены. Индексы по `product_id` обслуживают поиск позиций и отзывов. GIN поддерживает предикат вложенности `@>` для JSONB. При фильтрации и по категории, и по цвету план может пересечь два набора указателей оператором `BitmapAnd`. Индекс `(status, created_at)` добавлен для отчётов по статусу и периоду, его нет в четырёх замерах чтения.
 
 **Результат.** При контрольном прогоне Q1 и Q3 использовали `Index Scan`, Q2 — `Bitmap Heap Scan`, Q4 — `Bitmap Heap Scan` с `BitmapAnd`. Меньшее число обращений к буферам показывает, сколько работы удалось избежать.
@@ -130,6 +150,10 @@ CREATE INDEX idx_orders_status_created ON orders (status, created_at);
 **Требование.** Оценить затраты на сопровождение индексов при одинаковой массовой вставке.
 
 ~~~sql
+CREATE TEMP TABLE insert_benchmark (
+    category_id integer, price numeric(12,2), attributes jsonb
+);
+
 EXPLAIN (ANALYZE, BUFFERS)
 INSERT INTO insert_benchmark
 SELECT g % 10 + 1, 100 + g % 10000, jsonb_build_object('color', g % 6, 'code', g)
@@ -139,7 +163,25 @@ TRUNCATE insert_benchmark;
 CREATE INDEX ON insert_benchmark (category_id, price);
 CREATE INDEX ON insert_benchmark (price);
 CREATE INDEX ON insert_benchmark USING gin (attributes);
+
 ~~~
+
+![Таблица проверки результата SQL](screenshots/plans.png)
+
+План вставки 50 000 строк без индексов. Время измерено при подготовке этого снимка.
+
+После добавления индексов выполняется тот же запрос.
+
+~~~sql
+EXPLAIN (ANALYZE, BUFFERS)
+INSERT INTO insert_benchmark
+SELECT g % 10 + 1, 100 + g % 10000, jsonb_build_object('color', g % 6, 'code', g)
+FROM generate_series(1, 50000) AS g;
+~~~
+
+![Таблица проверки результата SQL](screenshots/sql-07.png)
+
+План повторной вставки 50 000 строк с тремя индексами.
 
 **Что происходит.** Первый замер выполняет вставку 50 000 строк в пустую временную таблицу. Затем `TRUNCATE` возвращает её к нулевому объёму, устанавливаются два B-tree и один GIN, и повторяется тот же `INSERT`. Размер индексов рабочего каталога отдельно измеряется через `pg_relation_size`.
 
@@ -161,18 +203,6 @@ CREATE INDEX ON insert_benchmark USING gin (attributes);
 В таблице учтены обращения к буферам при выполнении запроса, включая `shared hit` и `shared read`. Размер GIN составил 80 кБ. Составной B-tree по категории и цене занял 112 кБ.
 
 Вставка 50 000 строк заняла 62,150 мс без индексов и 331,618 мс с двумя B-tree и одним GIN. В этом прогоне время вставки выросло примерно в 5,3 раза. Конкретные планы и времена зависят от объёма данных, статистики и состояния кеша.
-
-## Скриншоты выполнения SQL
-
-Снимки сделаны с HTML-вывода `psql` на PostgreSQL 18.6.
-
-![Характеристики товаров в JSONB](screenshots/jsonb.png)
-
-Из JSONB извлечены характеристики смартфонов и вложенная ширина корпуса. Проверка нашла 1200 заполненных документов, 240 ключей `author` и 79 товаров чёрного цвета.
-
-![План запроса до и после добавления индекса](screenshots/plans.png)
-
-Повторный замер Q1 показывает `Seq Scan` до индекса и `Index Scan` по `idx_products_category_price` после него. В обоих случаях найдено 11 строк. Время и обращение к буферам относятся к этому прогону.
 
 ## Файлы
 
