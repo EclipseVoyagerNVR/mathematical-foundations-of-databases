@@ -348,6 +348,18 @@ GROUP BY table_name, constraint_type
 ORDER BY table_name, constraint_type;
 ```
 
+## Скриншоты выполнения SQL
+
+Снимки сделаны с HTML-вывода `psql` на PostgreSQL 18.6.
+
+![Таблицы и ограничения](screenshots/schema.png)
+
+В схеме `public` создано 13 таблиц, 13 первичных ключей (`p`) и 18 внешних ключей (`f`).
+
+![Проверка ON DELETE SET NULL](screenshots/address-check.png)
+
+После удаления адреса заказ №1 сохранился со статусом `new`, а `address_cleared = t` подтверждает действие `ON DELETE SET NULL`.
+
 ## Ограничения
 
 - Схема создаётся пустой. Данные добавляет [lab02.sql](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/lab02/lab02/lab02.sql).
