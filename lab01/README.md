@@ -1,6 +1,6 @@
 # Лабораторная работа №1. Проектирование схемы маркетплейса
 
-> [К оглавлению](../README.md) · Следующая: [ЛР2](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/lab02/lab02/README.md)
+> [К оглавлению](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/main/README.md) · Следующая: [ЛР2](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/lab02/lab02/README.md)
 
 Первая работа создаёт реляционную схему маркетплейса. Следующие работы используют
 эту схему и дополняют её данными, запросами, серверной логикой и индексами.
