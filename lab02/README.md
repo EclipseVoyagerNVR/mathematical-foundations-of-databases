@@ -1,6 +1,6 @@
 # Лабораторная работа №2. Наполнение базы и базовые выборки
 
-> [К оглавлению](../README.md) · Предыдущая: [ЛР1](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/lab01/lab01/README.md) · Следующая: [ЛР3](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/lab03/lab03/README.md)
+> [К оглавлению](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/main/README.md) · Предыдущая: [ЛР1](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/lab01/lab01/README.md) · Следующая: [ЛР3](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/lab03/lab03/README.md)
 
 Вторая работа заполняет схему согласованными тестовыми данными и показывает
 основные приёмы `SELECT`: фильтрацию, сортировку, пагинацию и работу с `NULL`.
