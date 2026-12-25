@@ -1,5 +1,7 @@
 # Лабораторная работа №6. JSONB и индексы
 
+> [К оглавлению](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/main/README.md)
+
 ## Цель
 
 Хранить характеристики разных категорий товаров в `JSONB` и оценить влияние B-tree и GIN на чтение и запись.
