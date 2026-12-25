@@ -1,5 +1,7 @@
 # Лабораторная работа №5. Транзакции и PL/pgSQL
 
+> [К оглавлению](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/main/README.md)
+
 ## Цель
 
 Защитить оформление заказа от частичной записи и конкурентного списания остатков. Автоматизировать аудит цен и поддержку рейтинга товара.
