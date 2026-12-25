@@ -24,11 +24,126 @@
 psql -X -U postgres -d marketplace -v ON_ERROR_STOP=1 -f lab06/lab06.sql
 ~~~
 
-## Реализация
+Если базы ещё нет, создать её и последовательно запустить сценарии этой ветки из корня репозитория.
 
-Смартфоны хранят бренд, экран, память и вложенные габариты. Ноутбуки содержат объём оперативной памяти и процессор. Книги содержат автора, число страниц и год издания. Базовые атрибуты остальных категорий содержат вес и материал. Цвет задан для всех товаров. Поля товара с уже заполненными характеристиками сохраняются при повторном запуске.
+~~~bash
+createdb -U postgres marketplace
+psql -X -U postgres -d marketplace -v ON_ERROR_STOP=1 -f lab01/lab01.sql -f lab02/lab02.sql -f lab03/lab03.sql -f lab04/lab04.sql -f lab05/lab05.sql -f lab06/lab06.sql
+~~~
 
-B-tree `(category_id, price)` поддерживает равенство по категории и диапазон по цене. Отдельные B-tree по `product_id` ускоряют доступ к позициям и отзывам. B-tree `(status, created_at)` рассчитан на отчёты по статусам и периоду. GIN с классом по умолчанию `jsonb_ops` поддерживает поиск по вхождению и по ключу.
+## Реализация по пунктам ТЗ
+
+### 1. Формирование характеристик товара
+
+**Требование.** В одном каталоге хранить разные наборы характеристик для смартфонов, ноутбуков, книг и других товаров.
+
+~~~sql
+ALTER TABLE products ADD COLUMN IF NOT EXISTS attributes jsonb NOT NULL DEFAULT '{}'::jsonb;
+
+-- Обновляем профиль только у товаров без характеристик.
+UPDATE products AS p
+SET attributes = CASE c.name
+    WHEN 'Смартфоны' THEN jsonb_build_object(
+        'brand', 'Марка ' || (p.id / 10 % 6 + 1),
+        'screen_inches', 6.1 + (p.id / 10 % 5) * 0.1,
+        'storage_gb', (ARRAY[64, 128, 256, 512])[(p.id / 10 % 4)::integer + 1],
+        'dimensions', jsonb_build_object('width_mm', 70 + p.id % 9, 'height_mm', 150 + p.id % 13)
+    )
+    WHEN 'Ноутбуки' THEN jsonb_build_object(
+        'ram_gb', (ARRAY[8, 16, 32])[(p.id / 10 % 3)::integer + 1],
+        'processor', 'Модель ' || (p.id / 10 % 8 + 1)
+    )
+    WHEN 'Книги' THEN jsonb_build_object(
+        'author', 'Автор ' || (p.id / 10 % 20 + 1), 'pages', 100 + p.id % 500, 'year', 2000 + p.id % 26
+    )
+    WHEN 'Художественная литература' THEN jsonb_build_object(
+        'author', 'Автор ' || (p.id / 10 % 20 + 1), 'pages', 100 + p.id % 500, 'year', 2000 + p.id % 26
+    )
+    ELSE jsonb_build_object('weight_g', 100 + p.id % 2000, 'material', 'ткань')
+END || jsonb_build_object('color', CASE WHEN p.id / 10 % 17 = 0 THEN 'black' ELSE 'white' END)
+FROM categories AS c
+WHERE c.id = p.category_id AND p.attributes = '{}'::jsonb;
+~~~
+
+**Что происходит.** Столбец `attributes` имеет тип `jsonb` и значение по умолчанию `{}`. `CASE` выбирает структуру документа по названию категории. `jsonb_build_object` создаёт объект, а оператор `||` добавляет цвет. У смартфона габариты образуют вложенный объект. Обновляются только строки с пустым документом.
+
+**Результат.** Заполнено 1200 документов. У 240 товаров есть ключ `author`, у 79 цвет равен `black`.
+
+### 2. Извлечение и поиск полей JSONB
+
+**Требование.** Получить отдельные характеристики и отобрать товары по наличию ключа или по значению.
+
+~~~sql
+SELECT id, attributes -> 'screen_inches' AS screen_json,
+       attributes ->> 'brand' AS brand, (attributes ->> 'storage_gb')::integer AS storage_gb,
+       attributes #>> '{dimensions,width_mm}' AS width_mm
+FROM products
+WHERE attributes ? 'dimensions'
+ORDER BY id
+LIMIT 8;
+
+SELECT COUNT(*) FILTER (WHERE attributes <> '{}'::jsonb) AS products_with_attributes,
+       COUNT(*) FILTER (WHERE attributes ? 'author') AS products_with_author,
+       COUNT(*) FILTER (WHERE attributes @> '{"color": "black"}') AS black_products
+FROM products;
+~~~
+
+**Что происходит.** `->` возвращает значение в формате JSONB. `->>` возвращает текст, который для памяти приводится к `integer`. `#>>` проходит по вложенному пути и возвращает ширину корпуса. `?` проверяет существование ключа верхнего уровня. `@>` проверяет, содержится ли указанный JSON-фрагмент в документе.
+
+**Результат.** Скрипт показывает до восьми смартфонов с характеристиками и отдельно считает документы с автором и чёрным цветом.
+
+### 3. Контрольные запросы и методика замеров
+
+**Требование.** Сравнить одинаковые фильтры на тех же данных до и после добавления индексов.
+
+~~~sql
+CREATE TEMP TABLE plan_queries (id integer, query text);
+INSERT INTO plan_queries VALUES
+    (1, 'SELECT id, title, price FROM products WHERE category_id = 4 AND price BETWEEN 15000 AND 17000'),
+    (2, 'SELECT order_id, quantity FROM order_items WHERE product_id = 1'),
+    (3, 'SELECT score FROM reviews WHERE product_id = 1'),
+    (4, $$SELECT id, title FROM products WHERE category_id = 4 AND attributes @> '{"color": "black"}'$$);
+~~~
+
+**Что происходит.** Тексты четырёх запросов хранятся во временной таблице. Сначала удаляются индексы ЛР6, затем `ANALYZE` собирает статистику. Через `psql` и команду `\gexec` одинаковый набор выполняется с `EXPLAIN (ANALYZE, BUFFERS)` до и после создания индексов. JIT отключён в обоих замерах.
+
+**Результат.** В каждом плане проверяются фактические строки, способ доступа, обращения к буферам и `Execution Time`. Число найденных строк сохраняется.
+
+### 4. Выбор индексов и чтение плана
+
+**Требование.** Подобрать индексы по использованным фильтрам и объяснить, какую работу они выполняют.
+
+~~~sql
+CREATE INDEX idx_products_category_price ON products (category_id, price);
+CREATE INDEX idx_products_attributes_gin ON products USING gin (attributes);
+CREATE INDEX idx_order_items_product ON order_items (product_id);
+CREATE INDEX idx_reviews_product ON reviews (product_id);
+CREATE INDEX idx_orders_status_created ON orders (status, created_at);
+~~~
+
+**Что происходит.** Составной B-tree ставит первым `category_id`, чтобы искать по равенству категории и диапазону цены. Индексы по `product_id` обслуживают поиск позиций и отзывов. GIN поддерживает предикат вложенности `@>` для JSONB. При фильтрации и по категории, и по цвету план может пересечь два набора указателей оператором `BitmapAnd`. Индекс `(status, created_at)` добавлен для отчётов по статусу и периоду, его нет в четырёх замерах чтения.
+
+**Результат.** При контрольном прогоне Q1 и Q3 использовали `Index Scan`, Q2 — `Bitmap Heap Scan`, Q4 — `Bitmap Heap Scan` с `BitmapAnd`. Меньшее число обращений к буферам показывает, сколько работы удалось избежать.
+
+### 5. Стоимость записи и размер индексов
+
+**Требование.** Оценить затраты на сопровождение индексов при одинаковой массовой вставке.
+
+~~~sql
+EXPLAIN (ANALYZE, BUFFERS)
+INSERT INTO insert_benchmark
+SELECT g % 10 + 1, 100 + g % 10000, jsonb_build_object('color', g % 6, 'code', g)
+FROM generate_series(1, 50000) AS g;
+
+TRUNCATE insert_benchmark;
+CREATE INDEX ON insert_benchmark (category_id, price);
+CREATE INDEX ON insert_benchmark (price);
+CREATE INDEX ON insert_benchmark USING gin (attributes);
+~~~
+
+**Что происходит.** Первый замер выполняет вставку 50 000 строк в пустую временную таблицу. Затем `TRUNCATE` возвращает её к нулевому объёму, устанавливаются два B-tree и один GIN, и повторяется тот же `INSERT`. Размер индексов рабочего каталога отдельно измеряется через `pg_relation_size`.
+
+**Результат.** В контрольном прогоне вставка с индексами заняла примерно в 5,3 раза больше времени. Замер относится к указанному набору данных и одному прогону.
 
 ## Результаты
 
