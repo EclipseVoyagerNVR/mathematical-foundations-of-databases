@@ -1,5 +1,7 @@
 # Лабораторная работа №4. Оконные функции
 
+> [К оглавлению](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/main/README.md)
+
 ## Цель
 
 Ранжировать товары внутри категорий, вычислять показатели по дням и находить долю продавца в выручке категории с помощью `OVER`.
