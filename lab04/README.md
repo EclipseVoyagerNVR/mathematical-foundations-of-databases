@@ -2,7 +2,7 @@
 
 > [К оглавлению](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/main/README.md)
 
-## Цель
+## Цель лабораторной работы
 
 Ранжировать товары внутри категорий, вычислять показатели по дням и находить долю продавца в выручке категории с помощью `OVER`.
 
