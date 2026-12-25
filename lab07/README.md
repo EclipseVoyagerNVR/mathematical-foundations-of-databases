@@ -50,12 +50,149 @@ psql -X -U postgres -d marketplace_final -v ON_ERROR_STOP=1 -f lab07/lab07.sql
 
 Точные типы, обязательность и значения по умолчанию выводятся в конце скрипта. В базовой схеме атрибуты пользователя, продавца и категории описываются в собственных таблицах. Цена в позиции заказа фиксирует историческое значение. Рейтинг хранится как вычисляемое по отзывам значение с автоматическим пересчётом. JSONB используется для характеристик с переменным набором ключей.
 
-## Аналитика и серверная логика
+## Реализация по пунктам ТЗ
 
-- `v_category_stats` показывает размеры каталога, диапазоны цен и средний рейтинг оценённых товаров. `v_products_without_reviews` отбирает товары без отзывов. `v_seller_revenue` показывает выручку по доставленным заказам.
-- `mv_category_sales` хранит число заказов и выручку по каждой категории для заказов в статусах `paid` и `delivered`. Уникальный индекс по `category_id` позволяет обновлять витрину через `REFRESH MATERIALIZED VIEW CONCURRENTLY`.
-- Аналитические блоки строят дерево категорий, выделяют топ-3 товара в каждой категории, сравнивают дневную выручку и рассчитывают доли продавцов. Отбор по характеристикам выполняется операторами JSONB.
-- `place_order` проверяет остатки под блокировкой, записывает позиции заказа и списывает товар атомарно. `seller_revenue` рассчитывает выручку продавца за период. Триггеры записывают изменения цены и поддерживают рейтинг после операций с отзывами.
+### 1. Сборка учебной базы с нуля
+
+**Требование.** Сделать единый сценарий, который создаёт схему, наполняет её и запускает все этапы в нужном порядке.
+
+~~~sql
+\set ON_ERROR_STOP on
+DROP SCHEMA IF EXISTS marketplace_final CASCADE;
+CREATE SCHEMA marketplace_final;
+SET search_path = marketplace_final;
+SET TIME ZONE 'UTC';
+
+\ir ../lab01/lab01.sql
+SELECT setseed(0.42);
+\ir ../lab02/lab02.sql
+\ir ../lab03/lab03.sql
+\ir ../lab04/lab04.sql
+\ir ../lab05/lab05.sql
+\ir ../lab06/lab06.sql
+~~~
+
+**Что происходит.** Рабочая область — схема `marketplace_final`. Сценарий пересоздаёт её и задаёт `search_path`. Команды `\ir` выполняют SQL из предшествующих работ относительно местоположения `lab07.sql`. `setseed` фиксирует исходное состояние генератора для тестовых цен и остатков, а ЛР4 устанавливает даты заказов.
+
+**Результат.** Два последовательных запуска дали одинаковые контрольные количества и выручку. Для запуска достаточно скриптов из ветки `lab07` и пустой учебной базы.
+
+### 2. Нормализация и модель транзакции
+
+**Требование.** Объяснить, где хранятся сущности, как сохраняется историческая цена и как оформляется заказ.
+
+~~~sql
+UPDATE stock SET quantity = GREATEST(quantity, 3) WHERE product_id IN (1, 2);
+SELECT place_order(1, 1, ARRAY[1, 2]::bigint[], ARRAY[2, 3]) AS final_order_id
+\gset
+UPDATE orders SET created_at = TIMESTAMPTZ '2026-04-30 12:00:00+00'
+WHERE id = :final_order_id;
+
+UPDATE products SET price = price + 100 WHERE id = 3;
+~~~
+
+**Что происходит.** Каталог ссылается на справочники продавцов и категорий. Строки корзин и заказов используют составные ключи, поэтому одна позиция определяется документом и товаром. В позиции заказа сохраняется цена на момент покупки. Сценарий вызывает `place_order` с двумя товарами. `\gset` сохраняет возвращённый ID для установки демонстрационной даты. Изменение цены товара отдельно приводит к записи в журнале и сохраняет старые суммы заказов.
+
+**Результат.** Подтверждён заказ №1002 в статусе `new` с двумя позициями. В журнале цены есть одна запись, а исходные 1000 платежей сохраняют свои суммы.
+
+### 3. Обычные представления и выборки
+
+**Требование.** Дать повторно используемые отчёты по каталогу и продажам.
+
+~~~sql
+CREATE OR REPLACE VIEW v_category_stats AS
+SELECT c.id AS category_id, c.name AS category_name, c.parent_id,
+       COUNT(p.id) AS product_count, ROUND(AVG(p.price), 2) AS avg_price,
+       MIN(p.price) AS min_price, MAX(p.price) AS max_price,
+       ROUND(AVG(NULLIF(p.rating, 0)), 2) AS avg_rating
+FROM categories AS c
+LEFT JOIN products AS p ON p.category_id = c.id
+GROUP BY c.id;
+~~~
+
+**Что происходит.** В `v_category_stats` добавлена средняя оценка по оценённым товарам. `NULLIF(p.rating, 0)` превращает нулевой служебный рейтинг в `NULL`, поэтому он не входит в `AVG`. Представление `v_products_without_reviews` выдаёт каталог без отзывов, а `v_seller_revenue` считает доставленные продажи. Подключённые SQL также запускают рекурсивный обход категорий, топ-3 товаров и сравнение выручки по дням.
+
+**Результат.** Сводка каталога содержит 10 строк, выборка товаров без отзывов — 700. Скрипт выводит отчёт по всем продавцам.
+
+### 4. Материализованная витрина продаж
+
+**Требование.** Накопить сводку по заказам и выручке в каждой категории с возможностью обновления.
+
+~~~sql
+CREATE MATERIALIZED VIEW mv_category_sales AS
+SELECT c.id AS category_id, c.name AS category_name,
+       COUNT(DISTINCT o.id) AS orders_count,
+       COALESCE(SUM(oi.quantity * oi.unit_price) FILTER (WHERE o.id IS NOT NULL), 0) AS revenue
+FROM categories AS c
+LEFT JOIN products AS p ON p.category_id = c.id
+LEFT JOIN order_items AS oi ON oi.product_id = p.id
+LEFT JOIN orders AS o ON o.id = oi.order_id AND o.status IN ('paid', 'delivered')
+GROUP BY c.id;
+
+CREATE UNIQUE INDEX mv_category_sales_pk ON mv_category_sales (category_id);
+
+COMMIT;
+
+REFRESH MATERIALIZED VIEW CONCURRENTLY mv_category_sales;
+~~~
+
+**Что происходит.** Представление сохраняет агрегированные строки. Продажа учитывается для статусов `paid` и `delivered`. `COUNT(DISTINCT o.id)` считает заказ один раз внутри категории. Один заказ может попасть в несколько категорий, поэтому их количества не складываются в число уникальных заказов. Уникальный индекс по `category_id` позволяет PostgreSQL выполнить `REFRESH MATERIALIZED VIEW CONCURRENTLY` для уже заполненной витрины.
+
+**Результат.** После обновления витрина содержит 10 категорий и 77 447 845,62 руб. выручки на контрольном наборе.
+
+### 5. Характеристики каталога и индексы
+
+**Требование.** Связать выбор структуры данных с характером запросов итогового проекта.
+
+**Что происходит.** Общие свойства товара остаются в типизированных столбцах, переменные характеристики по категориям помещены в `attributes`. GIN обслуживает поиск по содержимому JSONB. B-tree по категории и цене используется для диапазонных фильтров, а индексы по товару — для отзывов и позиций. В сценарии запускается замер из ЛР6 с выводом планов до и после добавления индексов.
+
+**Результат.** В каталоге заполнены характеристики у 1200 товаров. Результаты эксперимента и разбор планов приведены в [отчёте ЛР6](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/lab06/lab06/README.md).
+
+### 6. Проверки целостности и результаты повторного запуска
+
+**Требование.** Автоматически выявлять несовпадения итоговой схемы и контрольных данных.
+
+~~~sql
+DO $$
+BEGIN
+    IF (SELECT COUNT(*) FROM information_schema.tables
+        WHERE table_schema = current_schema() AND table_type = 'BASE TABLE') <> 14
+        OR (SELECT COUNT(*) FROM pg_constraint
+            WHERE connamespace = current_schema()::regnamespace
+              AND contype IN ('p', 'f', 'u', 'c') AND convalidated) <> 53
+        OR (SELECT COUNT(*) FROM products) <> 1200
+        OR (SELECT COUNT(*) FROM orders) <> 1001
+        OR (SELECT COUNT(*) FROM order_items) <> 3002
+        OR (SELECT COUNT(*) FROM reviews) <> 500
+        OR (SELECT COUNT(*) FROM product_price_audit) <> 1
+        OR (SELECT COUNT(*) FROM v_products_without_reviews) <> 700
+        OR (SELECT COUNT(*) FROM mv_category_sales) <> 10 THEN
+        RAISE EXCEPTION 'Итоговые объекты или контрольные количества не совпадают';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM products AS p
+        WHERE p.rating IS DISTINCT FROM COALESCE((
+            SELECT ROUND(AVG(r.score), 2) FROM reviews AS r WHERE r.product_id = p.id
+        ), 0)
+    ) THEN
+        RAISE EXCEPTION 'Обнаружено расхождение рейтинга';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM payments AS pay
+        JOIN order_items AS oi ON oi.order_id = pay.order_id
+        GROUP BY pay.id
+        HAVING pay.amount <> SUM(oi.quantity * oi.unit_price)
+    ) THEN
+        RAISE EXCEPTION 'Сумма платежа отличается от суммы его заказа';
+    END IF;
+END;
+$$;
+~~~
+
+**Что происходит.** Блок `DO` проверяет наличие 14 базовых таблиц, число действующих ограничений и объёмы ключевых выборок. Рейтинг сравнивается с пересчитанным средним по отзывам, а сумма каждого платежа с позициями — с суммой количества, умноженного на цену покупки. Нарушение вызывает исключение, `ON_ERROR_STOP` останавливает запуск. Словарь из `information_schema.columns` выводит определения столбцов, их типы, обязательность и значения по умолчанию.
+
+**Результат.** Повторная сборка прошла без расхождений. При проверке восстановления резервной копии совпали количество заказов и выручка материализованной витрины.
 
 ## Результаты и проверка
 
