@@ -2,7 +2,7 @@
 
 > [К оглавлению](https://github.com/EclipseVoyagerNVR/mathematical-foundations-of-databases/blob/main/README.md)
 
-## Цель
+## Цель лабораторной работы
 
 Хранить характеристики разных категорий товаров в `JSONB` и оценить влияние B-tree и GIN на чтение и запись.
 
